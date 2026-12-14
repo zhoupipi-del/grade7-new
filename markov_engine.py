@@ -43,13 +43,30 @@ INTERVENTIONS = {
 }
 
 
-def score_to_state(score):
-    """将分数映射到状态 0-4"""
+def score_to_state(score, full_score=100.0):
+    """将分数映射到状态 0-4（支持 100 分制与 120 分制自适应缩放）"""
     if score is None:
         return None
+    # 若科目满分 <= 100 且分数在 0~100 之间，按百分比映射到 5 档:
+    # <36%(0), 36~59%(1), 60~74%(2), 75~89%(3), >=90%(4)
+    if full_score and full_score <= 100.0 and score <= 100.0:
+        ratio = (float(score) / float(full_score)) * 100.0
+        if ratio < 36:
+            return 0
+        elif ratio < 60:
+            return 1
+        elif ratio < 75:
+            return 2
+        elif ratio < 90:
+            return 3
+        else:
+            return 4
+
     for i, (low, high) in enumerate(STATE_BOUNDS):
         if low <= score <= high:
             return i
+    if score > STATE_BOUNDS[-1][1]:
+        return 4
     return None
 
 
@@ -71,8 +88,9 @@ def build_transition_matrix(student_id, subject_name="数学"):
     if len(scores) < 3:
         return None
 
-    states = [score_to_state(s.score) for s in scores if score_to_state(s.score) is not None]
-    raw_scores = [s.score for s in scores if score_to_state(s.score) is not None]
+    full_score = getattr(subject, "full_score", 100.0) or 100.0
+    states = [score_to_state(s.score, full_score) for s in scores if score_to_state(s.score, full_score) is not None]
+    raw_scores = [s.score for s in scores if score_to_state(s.score, full_score) is not None]
 
     if len(states) < 3:
         return None
@@ -101,7 +119,7 @@ def build_transition_matrix(student_id, subject_name="数学"):
         "counts": counts,
         "states": states,
         "last_score": raw_scores[-1] if raw_scores else None,
-        "exam_dates": [s.exam.exam_date.isoformat() for s in scores if score_to_state(s.score) is not None]
+        "exam_dates": [s.exam.exam_date.isoformat() for s in scores if score_to_state(s.score, full_score) is not None]
     }
 
 
@@ -245,9 +263,69 @@ def build_global_matrix(subject_name="数学"):
     }
 
 
+def _compute_horizon_from_states(student_id, states, raw_scores, horizon=5):
+    """基于内存中已提取的学生状态序列计算事件视界（零 SQL 查询）"""
+    if len(states) < 3:
+        return None
+
+    matrix = [[0] * 5 for _ in range(5)]
+    counts = [0] * 5
+    for i in range(len(states) - 1):
+        from_state = states[i]
+        to_state = states[i + 1]
+        matrix[from_state][to_state] += 1
+        counts[from_state] += 1
+
+    prob_matrix = []
+    for i in range(5):
+        if counts[i] > 0:
+            row = [matrix[i][j] / counts[i] for j in range(5)]
+        else:
+            row = [0] * 5
+        prob_matrix.append(row)
+
+    current_state = states[-1]
+    last_score = raw_scores[-1] if raw_scores else None
+
+    predictions = []
+    state = current_state
+    for step in range(horizon):
+        probs = prob_matrix[state]
+        predictions.append({
+            "step": step + 1,
+            "current_state": state,
+            "probs": probs,
+            "most_likely": probs.index(max(probs))
+        })
+        state = probs.index(max(probs))
+
+    short_term_improve_probs = []
+    for i in range(min(3, len(predictions))):
+        current = predictions[i]["current_state"]
+        improve_prob = sum(predictions[i]["probs"][s] for s in range(5) if s > current)
+        short_term_improve_probs.append(improve_prob)
+
+    short_term_pass_prob = sum(short_term_improve_probs) / len(short_term_improve_probs) if short_term_improve_probs else 0
+    fall_to_s1_prob = _compute_fall_to_s1(prob_matrix, current_state, 3)
+    event_horizon_reached = short_term_pass_prob < 0.3
+
+    return {
+        "student_id": student_id,
+        "current_state": current_state,
+        "current_state_label": STATE_LABELS[current_state],
+        "warning_state": STATE_SHORT.get(current_state, f"S{current_state+1}"),
+        "last_score": last_score,
+        "predictions": predictions,
+        "short_term_pass_prob": round(short_term_pass_prob, 4),
+        "fall_to_s1_prob": round(fall_to_s1_prob, 4),
+        "event_horizon_reached": event_horizon_reached,
+        "transition_matrix": prob_matrix
+    }
+
+
 def scan_all_students(class_id=None, subject_name="数学", top_n=0):
     """
-    扫描所有学生，找出达到事件视界的学生。
+    扫描所有学生，找出达到事件视界的学生（单趟批量 IN 查询优化，零 N+1）。
     参数:
       - class_id: 班级ID筛选 (None=全年级)
       - subject_name: 科目 (默认"数学")
@@ -256,20 +334,51 @@ def scan_all_students(class_id=None, subject_name="数学", top_n=0):
       - list[dict]: 每个元素包含 name, warning_state, fall_to_s1_prob, current_score,
                     student_id, class_id, class_name, short_term_pass_prob, interventions
     """
+    subject = Subject.query.filter_by(name=subject_name).first()
+    if not subject:
+        return []
+    full_score = getattr(subject, "full_score", 100.0) or 100.0
+
     query = Student.query
     if class_id:
         query = query.filter(Student.class_id == class_id)
 
     students = query.all()
-    warnings = []
+    if not students:
+        return []
+
+    student_ids = [s.id for s in students]
 
     # 批量预加载班级名称
     class_ids = set(s.class_id for s in students if s.class_id)
-    classes = Class.query.filter(Class.id.in_(class_ids)).all()
+    classes = Class.query.filter(Class.id.in_(class_ids)).all() if class_ids else []
     class_map = {c.id: c.name for c in classes}
 
+    # 单趟批量查询所有目标学生的该科目成绩
+    all_scores = (
+        Score.query.filter(
+            Score.student_id.in_(student_ids),
+            Score.subject_id == subject.id,
+        )
+        .join(Exam)
+        .order_by(Exam.exam_date.asc(), Exam.id.asc())
+        .all()
+    )
+
+    states_by_stu = defaultdict(list)
+    raw_by_stu = defaultdict(list)
+    for sc in all_scores:
+        st = score_to_state(sc.score, full_score)
+        if st is not None:
+            states_by_stu[sc.student_id].append(st)
+            raw_by_stu[sc.student_id].append(sc.score)
+
+    warnings = []
     for student in students:
-        result = compute_event_horizon(student.id, subject_name)
+        st_seq = states_by_stu.get(student.id, [])
+        if len(st_seq) < 3:
+            continue
+        result = _compute_horizon_from_states(student.id, st_seq, raw_by_stu.get(student.id, []))
         if result and result["event_horizon_reached"]:
             current_state = result["current_state"]
             interventions = INTERVENTIONS.get(current_state, INTERVENTIONS.get(2, {}))

@@ -52,11 +52,12 @@ Thumbs.db
 Desktop.ini
 
 # ── 开发脚本（根目录一次性工具，不入库）─────────
-fix_*.py
-fix_*.ps1
-reset_*.py
-test_*.py
-verify_*.py
+/fix_*.py
+/fix_*.ps1
+/reset_*.py
+/test_*.py
+!tests/test_*.py
+/verify_*.py
 audit_routes*.py
 smoke_test_*.py
 debug_*.py

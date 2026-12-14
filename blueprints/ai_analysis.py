@@ -626,12 +626,16 @@ def _analyze_student_detail(stu, today):
             student_id=sid
         ).order_by(MentalHealthAssessment.created_at.desc()).limit(5).all()
 
-        # 五翼评价
-        wings_scores = WingsScore.query.filter_by(student_id=sid).all()
+        from models import QualityScore
+        # 五翼/综合素质评价（合并 QualityScore 与 WingsScore）
+        wings_scores = (
+            QualityScore.query.filter_by(student_id=sid).all()
+            + WingsScore.query.filter_by(student_id=sid).all()
+        )
 
         # 问题学生档案
         problem_student = ProblemStudent.query.filter_by(
-            student_id=sid, is_active=True
+            student_id=sid, status="active"
         ).first()
 
         # 执行增强规则（原有规则已通过上面的代码检查，此处只补充新规则）
@@ -819,19 +823,19 @@ def api_scan():
                 if len(mental_map[m.student_id]) < 5:
                     mental_map[m.student_id].append(m)
 
-            # 3h. 五翼评价
+            from models import QualityScore
+            # 3h. 五翼/综合素质评价（合并 QualityScore 与 WingsScore）
             wings_map = defaultdict(list)
-            wings_records = WingsScore.query.filter(
-                WingsScore.student_id.in_(student_ids)
-            ).all()
-            for w in wings_records:
+            for q_rec in QualityScore.query.filter(QualityScore.student_id.in_(student_ids)).all():
+                wings_map[q_rec.student_id].append(q_rec)
+            for w in WingsScore.query.filter(WingsScore.student_id.in_(student_ids)).all():
                 wings_map[w.student_id].append(w)
 
             # 3i. 问题学生档案
             prob_map = {}
             prob_records = ProblemStudent.query.filter(
                 ProblemStudent.student_id.in_(student_ids),
-                ProblemStudent.is_active == True,
+                ProblemStudent.status == "active",
             ).all()
             for p in prob_records:
                 prob_map[p.student_id] = p

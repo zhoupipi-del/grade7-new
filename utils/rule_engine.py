@@ -218,24 +218,30 @@ def _rule_mental_assessment_high(student_id, today, **kw):
 
 
 def _rule_wings_decline(student_id, today, **kw):
-    """五翼评价连续下滑（新增）"""
-    wings_list = kw.get("wings_scores", [])
-    if not wings_list:
+    """五翼/综合素质评价连续下滑（兼容 QualityScore 与 WingsScore）"""
+    wings_list = kw.get("wings_scores", []) or []
+    quality_list = kw.get("quality_scores", []) or []
+    records = list(quality_list) + list(wings_list)
+    if not records:
         return []
-    # 按学期分组，取最近两个学期
+    # 按学期分组，取最近两个学期（使用均值比较，兼容不同指标数量）
     semester_map = defaultdict(list)
-    for w in wings_list:
-        semester_map[w.semester].append(w)
+    for r in records:
+        sem = getattr(r, "semester", None)
+        if sem and r.score is not None:
+            semester_map[sem].append(float(r.score))
     semesters = sorted(semester_map.keys(), reverse=True)
     if len(semesters) < 2:
         return []
-    curr_total = sum(w.score for w in semester_map[semesters[0]])
-    prev_total = sum(w.score for w in semester_map[semesters[1]])
-    if prev_total > 0:
-        decline_rate = (prev_total - curr_total) / prev_total
+    curr_scores = semester_map[semesters[0]]
+    prev_scores = semester_map[semesters[1]]
+    curr_avg = sum(curr_scores) / len(curr_scores) if curr_scores else 0
+    prev_avg = sum(prev_scores) / len(prev_scores) if prev_scores else 0
+    if prev_avg > 0:
+        decline_rate = (prev_avg - curr_avg) / prev_avg
         if decline_rate >= 0.2:  # 下滑超过20%
             return [{"type": "wings_decline", "level": "yellow",
-                      "text": f"五翼评价下滑{decline_rate:.0%}（{int(prev_total)}->{int(curr_total)}）",
+                      "text": f"综合素质评价下滑{decline_rate:.0%}（均分{prev_avg:.1f}->{curr_avg:.1f}）",
                       "suggestion": "综合素质评价持续走低，建议关注学生综合表现变化原因"}]
     return []
 

@@ -9,6 +9,7 @@ VERSION: 1.0
 from datetime import datetime, timedelta
 from collections import defaultdict
 from models import DisciplineRecord, Student, Class, db
+from utils import get_local_now
 
 
 # ── 时间窗口配置 ──
@@ -82,9 +83,9 @@ def trace_fission_chain(subject_class_id=None, start_date=None, end_date=None):
     返回:
       - dict: { super_sources, chain_events, summary }
     """
-    # 时间范围
+    # 时间范围（统一使用东八区本地时间，与 DisciplineRecord.created_at 对齐）
     if not end_date:
-        end_date = datetime.utcnow()
+        end_date = get_local_now()
     if not start_date:
         start_date = end_date - timedelta(days=30)
 
@@ -226,6 +227,16 @@ def _analyze_chain(window_records, student_map, class_map):
 
     # 按时间排序
     sorted_records = sorted(window_records, key=lambda r: r.created_at)
+
+    # 排除集中突击检查伪链：若同一录入人在 10 分钟内批量录入 >= 5 条仪容/常规记录，视为行政集中检查而非同伴传染
+    first_rec = sorted_records[0]
+    rapid_batch = [
+        r for r in sorted_records
+        if r.created_by == first_rec.created_by
+        and (r.created_at - first_rec.created_at).total_seconds() <= 600
+    ]
+    if len(rapid_batch) >= 5 and _categorize(first_rec) == "仪容规范":
+        return None
 
     # 识别事件类别（取多数）
     cat_counter = defaultdict(int)

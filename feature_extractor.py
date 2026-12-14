@@ -170,32 +170,15 @@ class FeatureExtractor:
 
     def _fetch_quality_scores(self, student_ids: list[int]) -> dict[int, float]:
         """
-        两级降级策略获取综合素质平衡分:
-            L1: WingsScore 五维分加权平均（德智体美劳）
-            L2: QualityScore 所有指标分平均（降级方案）
-            L3: 80.0（硬编码默认值）
+        获取综合素质平衡分（支持 QualityScore 与 WingsScore 合流兼容）:
+            优先读取 QualityScore 最新评价分，若该生尚无 QualityScore 记录则回退读取 WingsScore，
+            两者皆无则由外层使用兜底值 80.0。
 
         返回: {student_id: 82.5}
         """
-        # ── L1: WingsScore ──
-        wings_rows = (
-            WingsScore.query
-            .filter(
-                WingsScore.student_id.in_(student_ids),
-                WingsScore.grade_id == self.grade_id,
-            )
-            .all()
-        )
-        if wings_rows:
-            dim_scores: dict[int, list[float]] = defaultdict(list)
-            for r in wings_rows:
-                dim_scores[r.student_id].append(float(r.score))
-            return {
-                sid: round(sum(scores) / len(scores), 2)
-                for sid, scores in dim_scores.items()
-            }
+        dim_scores: dict[int, list[float]] = defaultdict(list)
 
-        # ── L2: QualityScore ──
+        # ── 1. 读取新综合素质评价 QualityScore ──
         quality_rows = (
             QualityScore.query
             .filter(
@@ -204,17 +187,28 @@ class FeatureExtractor:
             )
             .all()
         )
-        if quality_rows:
-            q_scores: dict[int, list[float]] = defaultdict(list)
-            for r in quality_rows:
-                q_scores[r.student_id].append(float(r.score))
-            return {
-                sid: round(sum(scores) / len(scores), 2)
-                for sid, scores in q_scores.items()
-            }
+        for r in quality_rows:
+            dim_scores[r.student_id].append(float(r.score))
 
-        # ── L3: 兜底默认值 ──
-        return {}
+        # ── 2. 对尚无 QualityScore 的学生，回退读取历史 WingsScore ──
+        missing_ids = [sid for sid in student_ids if sid not in dim_scores]
+        if missing_ids:
+            wings_rows = (
+                WingsScore.query
+                .filter(
+                    WingsScore.student_id.in_(missing_ids),
+                    WingsScore.grade_id == self.grade_id,
+                )
+                .all()
+            )
+            for r in wings_rows:
+                dim_scores[r.student_id].append(float(r.score))
+
+        return {
+            sid: round(sum(scores) / len(scores), 2)
+            for sid, scores in dim_scores.items()
+            if scores
+        }
 
     def _fetch_risk_data(self, student_ids: list[int]) -> dict[int, dict]:
         """

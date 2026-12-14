@@ -58,22 +58,24 @@ def create_app():
     # ── Jinja 全局变量 ──
     @app.context_processor
     def inject_globals():
-        """向所有模板注入全局变量，减少路由重复传参"""
+        """向所有模板注入全局变量，减少路由重复传参（使用请求级 g 缓存避免重复查询）"""
         from utils import get_local_now
-        try:
-            _classes = Class.query.filter_by(is_active=True).order_by(Class.name).all()
-        except Exception:
-            _classes = []
-        try:
-            _semesters = Semester.query.order_by(Semester.id.desc()).all()
-        except Exception:
-            _semesters = []
+        if not hasattr(g, "_cached_classes"):
+            try:
+                g._cached_classes = Class.query.filter_by(is_active=True).order_by(Class.name).all()
+            except Exception:
+                g._cached_classes = []
+        if not hasattr(g, "_cached_semesters"):
+            try:
+                g._cached_semesters = Semester.query.order_by(Semester.id.desc()).all()
+            except Exception:
+                g._cached_semesters = []
         return {
             "session": session,
             "ROLES": ROLES,
             "now": get_local_now(),
-            "classes": _classes,
-            "semesters": _semesters,
+            "classes": g._cached_classes,
+            "semesters": g._cached_semesters,
         }
 
     # ── 首页 → 按角色自动跳转 ──
@@ -151,14 +153,14 @@ def create_app():
         if hasattr(g, "_start_time"):
             duration = time.time() - g._start_time
             g._request_duration = duration  # 供后续使用
-            if duration > 1.0:  # 超过 1 秒记录 WARN
-                app.logger.warning(
-                    f"[慢请求] {request.method} {request.path} "
-                    f"耗时 {duration:.2f}s status={response.status_code}"
-                )
-            elif duration > 3.0:  # 超过 3 秒记录 ERROR
+            if duration > 3.0:  # 超过 3 秒记录 ERROR
                 app.logger.error(
                     f"[极慢请求] {request.method} {request.path} "
+                    f"耗时 {duration:.2f}s status={response.status_code}"
+                )
+            elif duration > 1.0:  # 超过 1 秒记录 WARN
+                app.logger.warning(
+                    f"[慢请求] {request.method} {request.path} "
                     f"耗时 {duration:.2f}s status={response.status_code}"
                 )
         return response
@@ -239,11 +241,6 @@ def _seed_admin(app):
 if __name__ == "__main__":
     app = create_app()
     print("\n" + "=" * 60)
-    print("  梨江中学德育管理平台")
-    print("  角色: 德育处 → 年级组 → 班主任 → 家长")
-    print("  http://127.0.0.1:5000")
-    print("=" * 60 + "\n")
-    app.run(host="0.0.0.0", port=5000, debug=True)
     print("  梨江中学德育管理平台")
     print("  角色: 德育处 → 年级组 → 班主任 → 家长")
     print("  http://127.0.0.1:5000")

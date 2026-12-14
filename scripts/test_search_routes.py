@@ -5,47 +5,54 @@
 import sys
 import os
 
-# 添加项目根目录到 sys.path
-sys.path.insert(0, "/opt/grade7-new")
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 
-# 从 systemd service 文件读取环境变量
-service_file = "/etc/systemd/system/grade7-new.service"
-if os.path.exists(service_file):
-    with open(service_file, "r") as f:
-        for line in f:
-            if line.startswith("Environment="):
-                # 解析 Environment="KEY=VALUE" 格式
-                env_str = line.split("=", 1)[1].strip().strip('"')
-                if "=" in env_str:
-                    key, value = env_str.split("=", 1)
-                    os.environ[key.strip()] = value.strip()
 
-# 切换到应用目录
-os.chdir("/opt/grade7-new")
+def main():
+    # 从 systemd service 文件读取环境变量
+    service_file = "/etc/systemd/system/grade7-new.service"
+    if os.path.exists(service_file):
+        with open(service_file, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("Environment="):
+                    env_str = line.split("=", 1)[1].strip().strip('"')
+                    if "=" in env_str:
+                        key, value = env_str.split("=", 1)
+                        os.environ[key.strip()] = value.strip()
 
-# 导入并创建应用
-from app import create_app
+    if os.path.exists("/opt/grade7-new"):
+        os.chdir("/opt/grade7-new")
+    else:
+        os.chdir(PROJECT_ROOT)
 
-app = create_app()
+    from app import create_app
 
-# 检查 /search 开头的路由
-print("=" * 60)
-print("Flask 应用中的 /search 路由：")
-print("=" * 60)
+    app = create_app()
 
-found = False
-for rule in app.url_map.iter_rules():
-    if str(rule).startswith('/search'):
-        methods = getattr(rule, 'methods', set())
-        print(f"  {list(methods)} {rule}")
-        found = True
+    print("=" * 60)
+    print("Flask 应用中的 /search 路由：")
+    print("=" * 60)
 
-if not found:
-    print("  ❌ 未找到任何 /search 开头的路由！")
+    found = False
+    for rule in app.url_map.iter_rules():
+        if str(rule).startswith('/search'):
+            methods = getattr(rule, 'methods', set())
+            print(f"  {list(methods)} {rule}")
+            found = True
 
-print()
-print("=" * 60)
-print("所有蓝图列表：")
-print("=" * 60)
-for bp_name, bp in app.blueprints.items():
-    print(f"  - {bp_name}: {bp}")
+    if not found:
+        print("  ❌ 未找到任何 /search 开头的路由！")
+
+    print()
+    print("=" * 60)
+    print("所有蓝图列表：")
+    print("=" * 60)
+    for bp_name, bp in app.blueprints.items():
+        print(f"  - {bp_name}: {bp}")
+
+
+if __name__ == "__main__":
+    main()
+

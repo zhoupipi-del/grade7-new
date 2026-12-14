@@ -149,7 +149,7 @@ def get_attendance_stats(grade_id=None, since=None):
 
 
 def get_wing_stats(grade_id=None):
-    """五翼评分均值和各维度分布
+    """五翼/综合素质评分均值和各维度分布（兼容 QualityScore 与 WingsScore）
 
     Args:
         grade_id: 年级ID（可选）
@@ -157,6 +157,43 @@ def get_wing_stats(grade_id=None):
     Returns:
         dict: {avg, by_dimension: [{name, score}]}
     """
+    from models import QualityScore, QualityIndicator
+
+    DIM_ZH = {
+        "moral": "德",
+        "academic": "智",
+        "health": "体",
+        "art": "美",
+        "social": "劳",
+    }
+
+    # 优先从 QualityScore + QualityIndicator 聚合
+    q_dim = (
+        db.session.query(
+            QualityIndicator.dimension,
+            func.avg(QualityScore.score),
+        )
+        .join(QualityIndicator, QualityScore.indicator_id == QualityIndicator.id)
+    )
+    if grade_id:
+        q_dim = q_dim.filter(QualityScore.grade_id == grade_id)
+    q_dim_rows = q_dim.group_by(QualityIndicator.dimension).all()
+
+    if q_dim_rows:
+        avg_q = db.session.query(func.avg(QualityScore.score))
+        if grade_id:
+            avg_q = avg_q.filter(QualityScore.grade_id == grade_id)
+        wing_avg_raw = avg_q.scalar()
+        wing_avg = round(float(wing_avg_raw), 1) if wing_avg_raw else 0
+        return {
+            "avg": wing_avg,
+            "by_dimension": [
+                {"name": DIM_ZH.get(dim, dim), "score": round(float(s), 1)}
+                for dim, s in q_dim_rows if dim
+            ],
+        }
+
+    # 回退到旧表 WingsScore
     dim_q = db.session.query(
         WingsScore.dimension,
         func.avg(WingsScore.score),
